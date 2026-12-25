@@ -305,6 +305,36 @@ T.fabric = { c: tex('fabric', 'c'), n: tex('fabric', 'n') };
 T.metal = { c: tex('metal', 'c'), n: tex('metal', 'n') };
 T.wicker = { c: tex('wicker', 'c'), n: tex('wicker', 'n') };
 
+// 程序化细颗粒法线贴图：给没有实拍贴图的纯色件（陶瓷 / 叶 / 纸 / 盆）补一层"烘焙"出来的微表面质感
+function grainNormal(n) {
+  const h = new Float32Array(n * n);
+  for (const [c, amp] of [[6, 0.25], [24, 0.35], [64, 0.4]]) {
+    const g = new Float32Array((c + 1) * (c + 1));
+    for (let i = 0; i < g.length; i++) g[i] = Math.random();
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const fx = x / n * c, fy = y / n * c, x0 = fx | 0, y0 = fy | 0;
+      const tx = fx - x0, ty = fy - y0, sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const a = g[y0 * (c + 1) + x0], b = g[y0 * (c + 1) + x0 + 1], e = g[(y0 + 1) * (c + 1) + x0], f = g[(y0 + 1) * (c + 1) + x0 + 1];
+      h[y * n + x] += amp * ((a * (1 - sx) + b * sx) * (1 - sy) + (e * (1 - sx) + f * sx) * sy);
+    }
+  }
+  const data = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = y * n + x;
+    const dx = (h[y * n + (x + 1) % n] - h[y * n + (x + n - 1) % n]) * 6;
+    const dy = (h[((y + 1) % n) * n + x] - h[((y + n - 1) % n) * n + x]) * 6;
+    const il = 1 / Math.hypot(dx, dy, 1);
+    data[i * 4] = (-dx * il * 0.5 + 0.5) * 255; data[i * 4 + 1] = (dy * il * 0.5 + 0.5) * 255;
+    data[i * 4 + 2] = (il * 0.5 + 0.5) * 255; data[i * 4 + 3] = 255;
+  }
+  const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+const GRAIN = grainNormal(256);
+
 const std = (o) => new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.85, metalness: 0 }, o));
 const ns = (v) => new THREE.Vector2(v, v);
 const M = {
@@ -315,14 +345,17 @@ const M = {
   wicker:   std({ map: T.wicker.c, normalMap: T.wicker.n, roughness: 0.72, vertexColors: true, normalScale: ns(1.0), envMapIntensity: 0.45 }),
   terrazzo: std({ map: T.terrazzo.c, normalMap: T.terrazzo.n, roughnessMap: T.terrazzo.r, roughness: 0.55, vertexColors: true, normalScale: ns(0.18), envMapIntensity: 0.9 }),
   metal:    std({ map: T.metal.c, normalMap: T.metal.n, roughness: 0.3, metalness: 0.85, vertexColors: true, normalScale: ns(0.2), envMapIntensity: 1.0 }),
-  plain:    std({ roughness: 0.7, vertexColors: true, envMapIntensity: 0.6 }),          // 书 / 叶 / 盆 / 杯 / 陶瓷等纯色件共用
+  book:     std({ normalMap: T.fabric.n, roughness: 0.86, vertexColors: true, normalScale: ns(0.5), envMapIntensity: 0.35 }),   // 精装书封：布面法线 + 顶点色
+  plain:    std({ roughness: 0.7, vertexColors: true, envMapIntensity: 0.6, normalMap: GRAIN, normalScale: ns(0.32) }),         // 叶 / 盆 / 杯 / 陶瓷等纯色件（带微颗粒法线）
+  flat:     std({ roughness: 0.7, vertexColors: true, envMapIntensity: 0.6 }),          // 无噪点的纯色面：天花 / 室外地面
   piano:    new THREE.MeshPhysicalMaterial({ color: 0x060607, roughness: 0.38, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.45, vertexColors: true }),
   emit:     new THREE.MeshBasicMaterial({ vertexColors: true }),
   glass:    new THREE.MeshStandardMaterial({ color: 0xcfe2ea, transparent: true, opacity: 0.14, roughness: 0.05, metalness: 0.2, envMapIntensity: 1.6 }),
 };
 // 每种材质的贴图物理尺寸（米）→ 世界尺度 UV
 const US = new Map([[M.plaster, [1 / 2.5, 1 / 2.5]], [M.wood, [1 / 0.9, 1 / 0.9]], [M.fabric, [1 / 0.45, 1 / 0.45]],
-                    [M.wicker, [1 / 0.22, 1 / 0.22]], [M.terrazzo, [1 / 1.6, 1 / 1.6]], [M.metal, [1, 1]]]);
+                    [M.wicker, [1 / 0.22, 1 / 0.22]], [M.terrazzo, [1 / 1.6, 1 / 1.6]], [M.metal, [1, 1]],
+                    [M.book, [1 / 0.35, 1 / 0.35]], [M.plain, [1 / 0.4, 1 / 0.4]]]);
 const COL = (h) => new THREE.Color(h);
 const BOOK = [0x8c3b2e, 0x2f4a5c, 0xd8c7a4, 0x3d5a45, 0x6b4a2f, 0x1f1f22, 0xb5854a, 0x7d8c94, 0xa34e3a, 0xe6dcc8].map(COL);
 const C = { white: COL(0xffffff), wallCol: COL(0xe6d9c6), floorCol: COL(0xd6cdc0), ceilCol: COL(0xe2d8c8), cabinet: COL(0xece8e0),
@@ -351,7 +384,7 @@ function TM(x, z, ry) { const m = new THREE.Matrix4().makeRotationY(ry || 0); m.
 const _bev = new URLSearchParams(location.search).get('bev');          // 调试：?bev=fabric,wood 指定哪些材质倒角
 const BEV = new Map();
 // 水磨石薄板不倒角：它的贴图亮区被圆角盒的 UV 采样到会整屏发白
-[['fabric', M.fabric, 0.035], ['wood', M.wood, 0.006], ['metal', M.metal, 0.004]].forEach(function (e) {
+[['fabric', M.fabric, 0.035], ['wood', M.wood, 0.006], ['metal', M.metal, 0.004], ['book', M.book, 0.004], ['wicker', M.wicker, 0.004]].forEach(function (e) {
   if (_bev === null || _bev.split(',').indexOf(e[0]) >= 0) BEV.set(e[1], [e[2], 1]);
 });
 function boxGeo(w, h, d, us, mat) {                  // 按真实尺寸铺 UV（纹理密度处处一致）
@@ -455,7 +488,7 @@ function chair(x, z, ry) {                                // 藤编椅：橡木�
   col(x - 0.24, z - 0.24, x + 0.24, z + 0.24, false, 0.82);
 }
 function stool(x, z) {                                  // 高脚木凳：四条外撇木腿 + 圆木座
-  cy(0.175, 0.175, 0.045, x, 0.70, z, M.wood, 18);
+  pushGeo(discGeo(0.175, 0.045, 0.012), M.wood, new THREE.Matrix4().makeTranslation(x, 0.70, z));
   for (let i = 0; i < 4; i++) {
     const a = i * Math.PI / 2 + Math.PI / 4;
     const g = new THREE.CylinderGeometry(0.017, 0.022, 0.72, 8);
@@ -469,7 +502,7 @@ function stool(x, z) {                                  // 高脚木凳：四条
 }
 function roundTable(x, z, r) {
   r = r || 0.36;
-  cy(r, r, 0.035, x, 0.705, z, M.wood, 24);
+  pushGeo(discGeo(r, 0.04, 0.012), M.wood, new THREE.Matrix4().makeTranslation(x, 0.705, z));
   cy(0.035, 0.035, 0.70, x, 0, z, M.metal, 10, null, C.iron);
   cy(r * 0.62, r * 0.62, 0.02, x, 0, z, M.metal, 20, null, C.iron);
   col(x - r, z - r, x + r, z + r, false, 0.74);
@@ -508,7 +541,7 @@ function bookshelf(x, z, len, ry, h, dep) {            // 局部：沿 X 展开�
         let yy = y0;
         for (let k = 0; k < 3 + ((Math.random() * 3) | 0); k++) {
           const bh = 0.028 + Math.random() * 0.022, bw = 0.2 + Math.random() * 0.08;
-          bx(bw, bh, dep * 0.62, mx, yy, 0, M.plain, 0, m, BOOK[(Math.random() * BOOK.length) | 0]);
+          bx(bw, bh, dep * 0.62, mx, yy, 0, M.book, 0, m, BOOK[(Math.random() * BOOK.length) | 0]);
           yy += bh;
         }
       }
@@ -519,7 +552,7 @@ function bookshelf(x, z, len, ry, h, dep) {            // 局部：沿 X 展开�
       while (cx < end - 0.03) {
         if (Math.random() < 0.1) { cx += 0.05 + Math.random() * 0.12; continue; }
         const bw = 0.024 + Math.random() * 0.034, bh = hh * (0.7 + Math.random() * 0.3);
-        bx(bw, bh, dep * 0.68, cx + bw / 2, y0, 0.01, M.plain, 0, m, BOOK[(Math.random() * BOOK.length) | 0]);
+        bx(bw, bh, dep * 0.68, cx + bw / 2, y0, 0.01, M.book, 0, m, BOOK[(Math.random() * BOOK.length) | 0]);
         cx += bw + 0.003;
       }
     }
@@ -549,7 +582,7 @@ function plant(x, z, s) {
 }
 function coffeeTable(x, z, r) {                        // 圆茶几 + 三条斜腿
   r = r || 0.45;
-  cy(r, r, 0.035, x, 0.42, z, M.wood, 28);
+  pushGeo(discGeo(r, 0.04, 0.012), M.wood, new THREE.Matrix4().makeTranslation(x, 0.42, z));
   for (let i = 0; i < 3; i++) {
     const a = i * Math.PI * 2 / 3 + 0.4;
     const g = new THREE.CylinderGeometry(0.02, 0.03, 0.46, 8);
@@ -561,7 +594,7 @@ function coffeeTable(x, z, r) {                        // 圆茶几 + 三条斜�
   col(x - r, z - r, x + r, z + r, false, 0.46);
 }
 function leaf(x, y, z, len, tilt, yaw, m, color) {      // 一片椭圆叶
-  const g = new THREE.SphereGeometry(1, 7, 5);
+  const g = new THREE.SphereGeometry(1, 10, 6);
   g.scale(len * 0.34, 0.01, len); g.translate(0, 0, len);
   const lm = new THREE.Matrix4().makeRotationY(yaw).multiply(new THREE.Matrix4().makeRotationX(tilt));
   lm.setPosition(x, y, z);
@@ -716,7 +749,7 @@ function tree(x, z, s) {                                // 室外行道树
   s = s || 1;
   cy(0.14 * s, 0.2 * s, 2.6 * s, x, 0, z, M.plain, 10, null, C.trunk);
   for (const o of [[0, 3.0, 0, 1.15], [0.6, 2.6, 0.35, 0.85], [-0.55, 2.7, -0.4, 0.9], [0.15, 3.7, -0.15, 0.8]]) {
-    const g = new THREE.SphereGeometry(o[3] * s, 10, 8);
+    const g = new THREE.SphereGeometry(o[3] * s, 12, 9);
     g.translate(x + o[0] * s, o[1] * s, z + o[2] * s);
     pushGeo(g, M.plain, null, C.crown);
   }
@@ -752,7 +785,7 @@ function ceilMesh(w, d, x, z) {
     arr[i * 3] = C.ceilCol.r * k; arr[i * 3 + 1] = C.ceilCol.g * k; arr[i * 3 + 2] = C.ceilCol.b * k;
   }
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  const m = new THREE.Mesh(g, M.plain);
+  const m = new THREE.Mesh(g, M.flat);
   m.rotation.x = Math.PI / 2; m.position.set(x, H, z); m.castShadow = true; scene.add(m);
   return m;
 }
@@ -815,7 +848,7 @@ function coloredPlane(w, d, mat, color, y) {            // 纯色平面（带顶
   const m = new THREE.Mesh(g, mat); m.rotation.x = -Math.PI / 2; m.position.y = y; m.receiveShadow = true; scene.add(m);
   return m;
 }
-coloredPlane(40, 40, M.plain, COL(0x8a8377), -0.05);          // 近处地面；远处街景由 HDR 提供
+coloredPlane(40, 40, M.flat, COL(0x8a8377), -0.05);           // 近处地面；远处街景由 HDR 提供
 bx(4.0, 9.0, 26.0, 25.0, 0, 0, M.plaster, 0, null, COL(0xd2c9b8));          // 街对面建筑体块
 bx(4.4, 0.35, 26.4, 25.0, 3.6, 0, M.plaster, 0, null, COL(0xa79f92));        // 檐口
 for (let z = -9; z <= 9; z += 3.0) {
@@ -828,13 +861,23 @@ tree(15.4, -3.4, 1.25); tree(15.8, 2.2, 1.15); tree(15.4, 5.6, 1.0);
    6. 室内布局（坐标单位：米）—— 书店 + 咖啡 + 钢琴复合空间
    ========================================================= */
 // ---- 6.0 新构件：双人方桌 / 三角钢琴 / 圆柱绿植墙 / 立式音箱 / 长条吊灯 ----
+function discGeo(r, t, b) {                             // 带圆边的圆盘（车削体）：半径 r、厚 t、边圆角 b
+  const p = [new THREE.Vector2(0, 0), new THREE.Vector2(r - b, 0)];
+  for (let i = 1; i <= 4; i++) { const a = Math.PI / 2 * (i / 4 - 1); p.push(new THREE.Vector2(r - b + Math.cos(a) * b, b + Math.sin(a) * b)); }
+  p.push(new THREE.Vector2(r, t - b));
+  for (let i = 1; i <= 4; i++) { const a = Math.PI / 2 * (i / 4); p.push(new THREE.Vector2(r - b + Math.cos(a) * b, t - b + Math.sin(a) * b)); }
+  p.push(new THREE.Vector2(0, t));
+  const g = new THREE.LatheGeometry(p, 40), uv = g.attributes.uv, us = 1 / 0.9;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2 * Math.PI * r * us, uv.getY(i) * (t + 2 * b) * us * 3);
+  return g;
+}
 function table2(x, z) {                                 // 双人方桌（左右各一把藤椅）
   bx(0.74, 0.04, 0.74, x, 0.71, z, M.wood);
   for (const s of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) bx(0.05, 0.71, 0.05, x + s[0] * 0.31, 0, z + s[1] * 0.31, M.metal, 0, null, C.iron);
   col(x - 0.38, z - 0.38, x + 0.38, z + 0.38, false, 0.75);
   chair(x - 0.66, z, Math.PI / 2); chair(x + 0.66, z, -Math.PI / 2);
   cy(0.035, 0.03, 0.1, x + 0.12, 0.75, z - 0.08, M.plain, 10, null, C.cup);
-  bx(0.16, 0.012, 0.22, x - 0.14, 0.75, z + 0.05, M.plain, 0.25, null, C.cabinet);
+  bx(0.16, 0.012, 0.22, x - 0.14, 0.75, z + 0.05, M.book, 0.25, null, COL(0x4a5e6b));
 }
 function piano(x, z, ry) {                              // 三角钢琴（琴键朝局部 -X）
   const m = TM(x, z, ry || 0), s = new THREE.Shape();
@@ -861,7 +904,7 @@ function greenColumn(x, z, r, h) {                      // 圆柱绿植墙（通
   cy(r * 1.02, r * 1.02, 0.14, x, 0, z, M.wood, 24, null, C.WD);
   for (let i = 0; i < 1200; i++) {
     const a = Math.random() * Math.PI * 2, y = 0.2 + Math.random() * (h - 0.35), L = 0.085 + Math.random() * 0.105;
-    const g = new THREE.SphereGeometry(1, 6, 4);
+    const g = new THREE.SphereGeometry(1, 8, 5);
     g.scale(L * 0.5, 0.012, L); g.translate(0, 0, L);
     const lm = new THREE.Matrix4().makeRotationY(a + (Math.random() - 0.5) * 0.9)
       .multiply(new THREE.Matrix4().makeRotationX(-0.1 - Math.random() * 1.0));
